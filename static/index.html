@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8"/>
+    <meta http-equiv="X-UA-Compatible" content="IE=edge"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="theme-color" content="#fff" />
+    <title>云剪贴板</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+    <link rel="icon" href="//img.icons8.com/fluency/50/connection-sync--v1.png" type="image/x-icon">
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#3b82f6',
+                        success: '#10b981',
+                        danger: '#ef4444',
+                        neutral: '#f3f4f6'
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .content-auto {
+                content-visibility: auto;
+            }
+            .text-shadow {
+                text-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            }
+            .transition-all-300 {
+                transition: all 300ms ease-in-out;
+            }
+        }
+    </style>
+
+    <style>
+        /* Toast notification styles */
+        .toast {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 50;
+            background: white;
+            border-radius: 0.5rem;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            padding: 1rem;
+            display: flex;
+            align-items: center;
+            max-width: 300px;
+            transition: all 0.3s ease-in-out;
+            transform: translateX(120%);
+            opacity: 0;
+        }
+
+        .toast.show {
+            transform: translateX(0);
+            opacity: 1;
+        }
+
+        .toast-success {
+            border-left: 4px solid #10b981;
+        }
+
+        .toast-icon {
+            margin-right: 0.75rem;
+            color: #10b981;
+        }
+
+        /* Remove textarea black border on focus */
+        #str:focus {
+            outline: none;
+            box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.5);
+        }
+    </style>
+</head>
+<body class="bg-gray-50 font-sans">
+<noscript>
+    <h2 class="text-red-500 text-center py-8">貌似你的浏览器不支持websocket</h2>
+</noscript>
+
+<!-- Toast Notification -->
+<div id="toast" class="toast toast-success">
+    <div class="toast-icon">
+        <i class="fa fa-check-circle text-xl"></i>
+    </div>
+    <div>
+        <div class="font-medium text-gray-800">复制成功</div>
+        <div class="text-sm text-gray-600">内容已复制到剪贴板</div>
+    </div>
+</div>
+
+<div class="container mx-auto px-4 py-8 max-w-6xl">
+    <!-- Header -->
+    <div class="text-center mb-8">
+        <h3 class="text-3xl font-bold text-gray-800 text-shadow">TextHub</h3>
+        <p class="text-gray-600 mt-2">云剪贴板 - 实时同步文本内容</p>
+    </div>
+
+    <div id="app" class="bg-white rounded-xl shadow-lg p-6">
+        <div class="flex justify-center mb-6">
+            <button
+                id="btn"
+                class="bg-primary hover:bg-primary/90 text-white font-medium py-3 px-6 rounded-lg shadow-md hover:shadow-lg transition-all-300 flex items-center"
+                @click="copy"
+            >
+                <i class="fa fa-copy mr-2"></i>
+                复制
+            </button>
+        </div>
+
+        <div class="mb-6">
+            <textarea
+                id="str"
+                class="w-full h-80 p-4 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent transition-all-300 resize-none"
+                v-model="text"
+                @input="onInput"
+                @compositionstart="onCompositionStart"
+                @compositionend="onCompositionEnd"
+                placeholder="在此输入或粘贴文本内容，将实时同步..."
+            ></textarea>
+        </div>
+
+        <div class="flex justify-center">
+            <div
+                class="inline-flex items-center px-4 py-2 rounded-full text-sm font-medium"
+                :class="isOnline ? 'bg-success/10 text-success' : 'bg-danger/10 text-danger'"
+            >
+                <i class="fa" :class="isOnline ? 'fa-check-circle mr-2' : 'fa-times-circle mr-2'"></i>
+                {{ isOnline ? '在线' : '离线' }}
+            </div>
+        </div>
+    </div>
+</div>
+
+<script type="text/javascript">
+    const { createApp } = Vue;
+
+    createApp({
+        data() {
+            return {
+                socket: null,
+                text: null,
+                isInputZh: false,
+                isOnline: false,
+                reconnectTimer: null,      // 重连定时器
+                focusTimer: null,          // 焦点定时器
+                debounceTimer: null,       // 防抖定时器
+                reconnectAttempts: 0,      // 重连尝试次数
+                maxReconnectDelay: 30000   // 最大重连延迟 30 秒
+            }
+        },
+        methods: {
+            connect() {
+                // 根据页面协议动态选择 ws 或 wss
+                const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                const port = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
+                const wsUrl = `${protocol}//${window.location.hostname}:${port}/ws`;
+                
+                this.socket = new WebSocket(wsUrl);
+
+                // 当连接打开时
+                this.socket.onopen = (event) => {
+                    console.log('Connection opened');
+                    this.isOnline = true;
+                    this.reconnectAttempts = 0;  // 重置重连计数
+                };
+
+                // 当接收到消息时
+                this.socket.onmessage = (event) => {
+                    console.log('Client received: ' + event.data);
+                    this.text = event.data;
+                };
+
+                // 当连接关闭时
+                this.socket.onclose = (event) => {
+                    console.log('Connection closed');
+                    this.isOnline = false;
+                };
+
+                // 当发生错误时
+                this.socket.onerror = (error) => {
+                    console.error('WebSocket error:', error);
+                    this.isOnline = false;
+                };
+            },
+            disconnect() {
+                if (this.socket != null) {
+                    this.socket.close();
+                }
+                console.log("Disconnected");
+            },
+            reconnect() {
+                this.disconnect();
+                // 指数退避：1s, 2s, 4s, 8s, 16s, 30s...
+                const delay = Math.min(
+                    1000 * Math.pow(2, this.reconnectAttempts),
+                    this.maxReconnectDelay
+                );
+                console.log(`尝试重连，延迟 ${delay}ms，第 ${this.reconnectAttempts + 1} 次尝试`);
+                setTimeout(() => {
+                    this.connect();
+                    this.reconnectAttempts++;
+                }, delay);
+                document.getElementById('str').focus();
+            },
+            copy() {
+                // 使用现代 Clipboard API
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(this.text).then(() => {
+                        this.showToast();
+                    }).catch(err => {
+                        console.error('复制失败:', err);
+                        // 降级处理
+                        this.fallbackCopy();
+                    });
+                } else {
+                    // 降级处理：使用旧 API
+                    this.fallbackCopy();
+                }
+            },
+            fallbackCopy() {
+                const textarea = document.getElementById("str");
+                textarea.select();
+                document.execCommand("copy");
+                this.showToast();
+            },
+            showToast() {
+                const toast = document.getElementById('toast');
+                toast.classList.add('show');
+
+                // Hide after 3 seconds
+                setTimeout(() => {
+                    toast.classList.remove('show');
+                }, 3000);
+            },
+            sync() {
+                if (this.socket && this.socket.readyState === WebSocket.OPEN) {
+                    // 防抖：300ms 内只发送最后一次
+                    if (this.debounceTimer) {
+                        clearTimeout(this.debounceTimer);
+                    }
+                    this.debounceTimer = setTimeout(() => {
+                        this.socket.send(this.text);
+                    }, 300);
+                }
+            },
+            onCompositionStart() {
+                this.isInputZh = true;
+            },
+            onCompositionEnd(e) {
+                this.isInputZh = false;
+                this.sync();
+            },
+            onInput() {
+                if (this.isInputZh)
+                    return;
+                this.sync();
+            }
+        },
+        mounted() {
+            this.connect();
+            // 保存定时器引用以便后续清理
+            this.reconnectTimer = setInterval(() => {
+                if (!this.isOnline) {
+                    this.reconnect();
+                }
+            }, 5000);
+
+            // Focus on textarea when page loads
+            this.focusTimer = setTimeout(() => {
+                document.getElementById('str').focus();
+            }, 100);
+        },
+        beforeUnmount() {
+            // 清理所有定时器，防止内存泄漏
+            if (this.reconnectTimer) {
+                clearInterval(this.reconnectTimer);
+            }
+            if (this.focusTimer) {
+                clearTimeout(this.focusTimer);
+            }
+            if (this.debounceTimer) {
+                clearTimeout(this.debounceTimer);
+            }
+            // 断开 WebSocket 连接
+            this.disconnect();
+        }
+    }).mount('#app');
+</script>
+</body>
+</html>
